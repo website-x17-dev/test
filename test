@@ -1,11 +1,9 @@
 --[[
-	XXX.COM  v1.7.1  (Roblox, executor environment)
+	XXX.COM  v1.7  (Roblox, executor environment)
 
 	Hotkeys (defaults, rebindable in Settings > Hotkeys)
 		RightShift   show / hide the whole UI (window + dock)
 		RightControl show / hide only the dock
-
-	v1.7.1: mobile executor fixes (boot beacon, on-screen error report, icon loading can no longer hang the menu)
 
 	What's new in v1.7
 		Notifications: bell icon instead of the X; with Notifications off no banner is ever shown
@@ -28,7 +26,7 @@
 	Re-running the script unloads the previous instance first.
 ]]
 
----------------------------------------------------------------- boot beacon + error trap (mobile executors have no visible console)
+---------------------------------------------------------------- error trap (mobile executors have no visible console)
 local __boot = {}
 do
 	local g = (type(getgenv) == "function" and getgenv()) or _G
@@ -106,15 +104,18 @@ do
 			end)
 		end
 	end
-	__boot.show("XXX.COM " .. "v1.7.1" .. " loading...")
 end
 
 local __ok, __err = xpcall(function(...)
+do -- phones: do not build the UI before the game is loaded
+	local t0 = os.clock()
+	while not game:IsLoaded() and os.clock() - t0 < 10 do task.wait(0.1) end
+end
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
 if type(env.XXXCOM_UNLOAD) == "function" then pcall(env.XXXCOM_UNLOAD) end
 
-local VERSION = "v1.7.1"
+local VERSION = "v1.7"
 local SESSION_START = os.time()
 
 ---------------------------------------------------------------- cleanup infrastructure
@@ -412,6 +413,13 @@ local gui = create("ScreenGui", {
 })
 
 local blur = create("BlurEffect", { Name = "XXXCOMBlur", Size = 0, Parent = Lighting })
+
+-- a brand new ScreenGui reports AbsoluteSize 0 until its first rendered frame. With a saved PC-client choice the
+-- startup prompt (which used to give it that frame) is skipped, so wait for it here: the layout needs real sizes.
+do
+	local t0 = os.clock()
+	while (gui.AbsoluteSize.X < 10 or gui.AbsoluteSize.Y < 10) and os.clock() - t0 < 2 do task.wait() end
+end
 
 onCleanup(function()
 	gui:Destroy()
@@ -782,7 +790,7 @@ do
 
 	local pick = PC.readPref() or ask()
 	if unloaded then return end
-	if pick == "yes" then PC.run() end
+	Feature.pcPick = pick -- PC.run() fires after the menu is built (see "start" at the end)
 end
 
 ---------------------------------------------------------------- icons (Molto / Lucide)
@@ -4673,6 +4681,12 @@ tween(main, { GroupTransparency = 0 }, 0.3, QUAD)
 tween(scale, { Scale = Feature.eff() }, 0.5)
 refreshBlur(0.4)
 setDockShown(controls.dockShown.get())
+
+if Feature.pcPick == "yes" then
+	task.delay(0.8, function()
+		if not unloaded then pcall(Feature.PC.run) end
+	end)
+end
 
 __boot.clear()
 end, function(e) return debug.traceback(tostring(e), 2) end, ...)
