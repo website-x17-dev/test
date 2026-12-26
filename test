@@ -26,92 +26,6 @@
 	Re-running the script unloads the previous instance first.
 ]]
 
----------------------------------------------------------------- error trap (mobile executors have no visible console)
-local __boot = {}
-do
-	local g = (type(getgenv) == "function" and getgenv()) or _G
-	local function pickParent()
-		if g.XXXCOM_FORCE_PLAYERGUI ~= true and type(gethui) == "function" then
-			local ok, h = pcall(gethui)
-			if ok and typeof(h) == "Instance" then return h end
-		end
-		local lp = game:GetService("Players").LocalPlayer
-		return lp and (lp:FindFirstChildOfClass("PlayerGui") or lp:WaitForChild("PlayerGui", 10))
-	end
-	local gui
-	local function ensureGui()
-		if gui and gui.Parent then return gui end
-		local ok, res = pcall(function()
-			local parent = pickParent()
-			if not parent then return nil end
-			local old = parent:FindFirstChild("XXXCOMBoot")
-			if old then old:Destroy() end
-			local sg = Instance.new("ScreenGui")
-			sg.Name = "XXXCOMBoot"
-			sg.ResetOnSpawn = false
-			sg.IgnoreGuiInset = true
-			sg.DisplayOrder = 999
-			sg.Parent = parent
-			return sg
-		end)
-		gui = ok and res or nil
-		return gui
-	end
-	local function box(text, color)
-		local sg = ensureGui()
-		if not sg then return nil end
-		local ok, b = pcall(function()
-			local old = sg:FindFirstChild("Msg")
-			if old then old:Destroy() end
-			local t = Instance.new("TextButton")
-			t.Name = "Msg"
-			t.AutoButtonColor = false
-			t.Text = text
-			t.TextWrapped = true
-			t.TextXAlignment = Enum.TextXAlignment.Left
-			t.TextYAlignment = Enum.TextYAlignment.Top
-			t.Font = Enum.Font.GothamMedium
-			t.TextSize = 14
-			t.TextColor3 = Color3.new(1, 1, 1)
-			t.BackgroundColor3 = color
-			t.BackgroundTransparency = 0.1
-			t.BorderSizePixel = 0
-			t.AnchorPoint = Vector2.new(0.5, 0)
-			t.Position = UDim2.new(0.5, 0, 0, 8)
-			t.Size = UDim2.new(0.92, 0, 0, 0)
-			t.AutomaticSize = Enum.AutomaticSize.Y
-			t.Parent = sg
-			return t
-		end)
-		return ok and b or nil
-	end
-	function __boot.show(text) box(text, Color3.fromRGB(24, 24, 28)) end
-	function __boot.clear()
-		if gui then pcall(function() gui:Destroy() end) end
-		gui = nil
-	end
-	function __boot.fail(err)
-		err = tostring(err)
-		g.XXXCOM_LAST_ERROR = err
-		pcall(warn, "[XXX.COM] startup error:\n" .. err)
-		local shown = string.sub(err, 1, 700)
-		local t = box("XXX.COM startup error (tap to copy and close):\n" .. shown, Color3.fromRGB(120, 24, 24))
-		if t then
-			t.MouseButton1Click:Connect(function()
-				local clip = (type(setclipboard) == "function" and setclipboard) or (type(toclipboard) == "function" and toclipboard)
-				if clip then pcall(clip, err) end
-				__boot.clear()
-			end)
-		end
-	end
-end
-
-local __ok, __err = xpcall(function(...)
-do -- phones: do not build the UI before the game is loaded
-	local t0 = os.clock()
-	while not game:IsLoaded() and os.clock() - t0 < 10 do task.wait(0.1) end
-end
-
 local env = (type(getgenv) == "function" and getgenv()) or _G
 if type(env.XXXCOM_UNLOAD) == "function" then pcall(env.XXXCOM_UNLOAD) end
 
@@ -373,7 +287,7 @@ local setVisible, setDockShown, minimize, restore, selectTab, renderDock
 
 ---------------------------------------------------------------- clean previous instances
 local function guiRoot()
-	if env.XXXCOM_FORCE_PLAYERGUI ~= true and type(gethui) == "function" then
+	if type(gethui) == "function" then
 		local ok, h = pcall(gethui)
 		if ok and typeof(h) == "Instance" then return h end
 	end
@@ -414,13 +328,6 @@ local gui = create("ScreenGui", {
 
 local blur = create("BlurEffect", { Name = "XXXCOMBlur", Size = 0, Parent = Lighting })
 
--- a brand new ScreenGui reports AbsoluteSize 0 until its first rendered frame. The layout needs real sizes,
--- so wait for that frame here.
-do
-	local t0 = os.clock()
-	while (gui.AbsoluteSize.X < 10 or gui.AbsoluteSize.Y < 10) and os.clock() - t0 < 2 do task.wait() end
-end
-
 onCleanup(function()
 	gui:Destroy()
 	overlay:Destroy()
@@ -436,7 +343,6 @@ local function viewport()
 	if s.X < 10 or s.Y < 10 then
 		local cam = workspace.CurrentCamera
 		s = cam and cam.ViewportSize or Vector2.new(1280, 720)
-		if s.X < 10 or s.Y < 10 then s = Vector2.new(1280, 720) end
 	end
 	return s
 end
@@ -596,13 +502,13 @@ end
 
 ---------------------------------------------------------------- PC client (device spoofer loader)
 -- Original system: ask at startup, then load the spoofer script from the URL below.
--- This version: iOS-style alert that fits phones (always shown, nothing is remembered), status reporting,
+-- This version: iOS-style alert that fits phones, optional "remember my choice", status reporting,
 -- and a guard so the spoofer is not loaded twice when you re-run this script in the same session.
 do
 	local PC = {
 		URL = "https://raw.githubusercontent.com/yBloodz/Free-scripts/refs/heads/main/MVSD-DEVICE-SPOOFER",
 		DIR = "XXXCOM",
-		PREF = "XXXCOM/pcclient.txt", -- legacy file from older builds, only deleted
+		PREF = "XXXCOM/pcclient.txt",
 		status = env.XXXCOM_PCLIENT_LOADED and "loaded" or "idle", -- idle | loading | loaded | failed
 		detail = "",
 	}
@@ -615,6 +521,28 @@ do
 
 	local function canFiles()
 		return type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
+	end
+
+	function PC.readPref()
+		if not canFiles() then return nil end
+		local ok, v = pcall(function()
+			if isfile(PC.PREF) then return readfile(PC.PREF) end
+		end)
+		if ok and type(v) == "string" then
+			v = string.gsub(v, "%s", "")
+			if v == "yes" or v == "no" then return v end
+		end
+		return nil
+	end
+
+	function PC.writePref(v)
+		if not canFiles() then return end
+		pcall(function()
+			if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(PC.DIR) then
+				makefolder(PC.DIR)
+			end
+			writefile(PC.PREF, v)
+		end)
 	end
 
 	function PC.clearPref()
@@ -661,10 +589,10 @@ do
 
 	-- iOS-style alert. Blocks until the user picks; returns "yes" or "no".
 	local function ask()
-		local choice = nil
+		local choice, remember = nil, false
 		local vp = viewport()
 		local W = math.min(300, vp.X - 40)
-		local H = 150
+		local H = 196
 
 		local shade = create("TextButton", {
 			Name = "PCClientPrompt", Text = "", AutoButtonColor = false, Size = UDim2.fromScale(1, 1),
@@ -687,6 +615,33 @@ do
 			TextSize = 13, TextColor3 = C(200, 200, 208), TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
 			Position = UDim2.fromOffset(18, 44), Size = UDim2.new(1, -36, 0, 54), Parent = box,
 		})
+
+		local remBtn = create("TextButton", {
+			Text = "", AutoButtonColor = false, BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(18, 104), Size = UDim2.new(1, -36, 0, 28), Parent = box,
+		})
+		local remBox = create("Frame", {
+			Position = UDim2.fromOffset(0, 6), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = WHITE,
+			BackgroundTransparency = 0.85, BorderSizePixel = 0, Parent = remBtn,
+		}, { corner(5) })
+		hairline(remBox, 0.7)
+		local remTick = label({
+			Text = "✓", Font = FONT_BOLD, TextSize = 12, TextColor3 = currentTheme.OnAccent,
+			Size = UDim2.fromScale(1, 1), Visible = false, Parent = remBox,
+		})
+		label({
+			Text = "Remember my choice", TextSize = 12, TextColor3 = SUBTEXT,
+			Position = UDim2.fromOffset(24, 0), Size = UDim2.new(1, -24, 1, 0),
+			TextXAlignment = Enum.TextXAlignment.Left, Parent = remBtn,
+		})
+		remBtn.MouseButton1Click:Connect(function()
+			remember = not remember
+			remTick.Visible = remember
+			paint(remBox, {
+				BackgroundColor3 = remember and currentTheme.Accent or WHITE,
+				BackgroundTransparency = remember and 0.1 or 0.85,
+			}, false, 0.15)
+		end)
 
 		create("Frame", {
 			Position = UDim2.new(0, 0, 1, -49), Size = UDim2.new(1, 0, 0, 1),
@@ -723,12 +678,14 @@ do
 		tween(boxScale, { Scale = 1 }, 0.4, BACK, OUT)
 
 		-- safety net: never leave the whole script blocked behind an alert nobody can see
+		local timedOut = false
 		local deadline = os.clock() + 60
 		while choice == nil do
-			if os.clock() > deadline then choice = "no" end
+			if os.clock() > deadline then timedOut = true; choice = "no" end
 			task.wait()
 		end
 
+		if remember and not timedOut and not unloaded then PC.writePref(choice) end
 		tween(boxScale, { Scale = 0.96 }, 0.2, QUAD, IN)
 		tween(box, { GroupTransparency = 1 }, 0.2, QUAD, IN)
 		tween(shade, { BackgroundTransparency = 1 }, 0.2, QUAD, IN)
@@ -737,10 +694,9 @@ do
 		return choice
 	end
 
-	PC.clearPref() -- choices are no longer remembered: wipe any file saved by an older build, always ask
-	local pick = ask()
+	local pick = PC.readPref() or ask()
 	if unloaded then return end
-	Feature.pcPick = pick -- PC.run() fires after the menu is built (see "start" at the end)
+	if pick == "yes" then PC.run() end
 end
 
 ---------------------------------------------------------------- icons (Molto / Lucide)
@@ -776,54 +732,37 @@ local GLYPHS = {
 local Icons
 local iconChoice = {}
 do
-	-- the icon library is fetched in its own thread: a slow or hanging download on a phone must never block the menu
-	local finished = false
-	local stagedIcons, stagedChoice = nil, {}
-	task.spawn(function()
-		local okRun, runErr = pcall(function()
-			local okLoad, lib = pcall(function()
-				return loadstring(game:HttpGet("https://molto.pages.dev/source.lua"))()
-			end)
-			if okLoad and type(lib) == "table" then
-				local okProv, provErr = pcall(lib.SetProvider, ICON_PROVIDER)
-				if okProv then
-					stagedIcons = lib
-					local all, seen = {}, {}
-					for _, candidates in pairs(ICON_SLOTS) do
-						for _, n in ipairs(candidates) do
-							if not seen[n] then seen[n] = true; table.insert(all, n) end
-						end
-					end
-					pcall(lib.PreloadAsync, all)
-					for slot, candidates in pairs(ICON_SLOTS) do
-						for _, n in ipairs(candidates) do
-							local okA, asset = pcall(lib.GetAsset, n)
-							if okA and asset and asset.FontFace then
-								stagedChoice[slot] = n
-								break
-							end
-						end
-						if not stagedChoice[slot] then
-							warn("[XXX.COM] no usable icon for slot '" .. slot .. "' (tried: " .. table.concat(candidates, ", ") .. "), using text glyph")
-						end
-					end
-				else
-					warn("[XXX.COM] SetProvider failed: " .. tostring(provErr))
-				end
-			else
-				warn("[XXX.COM] Molto icons unavailable, using text glyphs")
-			end
-		end)
-		if not okRun then warn("[XXX.COM] icon loader error: " .. tostring(runErr)) end
-		finished = true
+	local okLoad, lib = pcall(function()
+		return loadstring(game:HttpGet("https://molto.pages.dev/source.lua"))()
 	end)
-	local deadline = os.clock() + 8
-	while not finished and os.clock() < deadline do task.wait(0.05) end
-	if finished then
-		Icons = stagedIcons
-		for k, v in pairs(stagedChoice) do iconChoice[k] = v end
+	if okLoad and type(lib) == "table" then
+		local okProv, provErr = pcall(lib.SetProvider, ICON_PROVIDER)
+		if okProv then
+			Icons = lib
+			local all, seen = {}, {}
+			for _, candidates in pairs(ICON_SLOTS) do
+				for _, n in ipairs(candidates) do
+					if not seen[n] then seen[n] = true; table.insert(all, n) end
+				end
+			end
+			pcall(lib.PreloadAsync, all)
+			for slot, candidates in pairs(ICON_SLOTS) do
+				for _, n in ipairs(candidates) do
+					local okA, asset = pcall(lib.GetAsset, n)
+					if okA and asset and asset.FontFace then
+						iconChoice[slot] = n
+						break
+					end
+				end
+				if not iconChoice[slot] then
+					warn("[XXX.COM] no usable icon for slot '" .. slot .. "' (tried: " .. table.concat(candidates, ", ") .. "), using text glyph")
+				end
+			end
+		else
+			warn("[XXX.COM] SetProvider failed: " .. tostring(provErr))
+		end
 	else
-		warn("[XXX.COM] icon library timed out, using text glyphs")
+		warn("[XXX.COM] Molto icons unavailable, using text glyphs")
 	end
 end
 
@@ -4279,6 +4218,10 @@ do
 	render(Feature.PC.status)
 end
 addButton(settings, "Run PC client", function() Feature.PC.run() end)
+addButton(settings, "Forget saved PC client choice", function()
+	Feature.PC.clearPref()
+	notify("PC client", "You will be asked again on the next run", true)
+end)
 
 addSection(settings, "Hotkeys")
 Feature.keyOptions = { "RightShift", "RightControl", "Insert", "Delete", "Home", "End", "F6", "F7" }
@@ -4627,13 +4570,3 @@ tween(main, { GroupTransparency = 0 }, 0.3, QUAD)
 tween(scale, { Scale = Feature.eff() }, 0.5)
 refreshBlur(0.4)
 setDockShown(controls.dockShown.get())
-
-if Feature.pcPick == "yes" then
-	task.delay(0.8, function()
-		if not unloaded then pcall(Feature.PC.run) end
-	end)
-end
-
-__boot.clear()
-end, function(e) return debug.traceback(tostring(e), 2) end, ...)
-if not __ok then __boot.fail(__err) end
