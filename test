@@ -414,8 +414,8 @@ local gui = create("ScreenGui", {
 
 local blur = create("BlurEffect", { Name = "XXXCOMBlur", Size = 0, Parent = Lighting })
 
--- a brand new ScreenGui reports AbsoluteSize 0 until its first rendered frame. With a saved PC-client choice the
--- startup prompt (which used to give it that frame) is skipped, so wait for it here: the layout needs real sizes.
+-- a brand new ScreenGui reports AbsoluteSize 0 until its first rendered frame. The layout needs real sizes,
+-- so wait for that frame here.
 do
 	local t0 = os.clock()
 	while (gui.AbsoluteSize.X < 10 or gui.AbsoluteSize.Y < 10) and os.clock() - t0 < 2 do task.wait() end
@@ -596,13 +596,13 @@ end
 
 ---------------------------------------------------------------- PC client (device spoofer loader)
 -- Original system: ask at startup, then load the spoofer script from the URL below.
--- This version: iOS-style alert that fits phones, optional "remember my choice", status reporting,
+-- This version: iOS-style alert that fits phones (always shown, nothing is remembered), status reporting,
 -- and a guard so the spoofer is not loaded twice when you re-run this script in the same session.
 do
 	local PC = {
 		URL = "https://raw.githubusercontent.com/yBloodz/Free-scripts/refs/heads/main/MVSD-DEVICE-SPOOFER",
 		DIR = "XXXCOM",
-		PREF = "XXXCOM/pcclient.txt",
+		PREF = "XXXCOM/pcclient.txt", -- legacy file from older builds, only deleted
 		status = env.XXXCOM_PCLIENT_LOADED and "loaded" or "idle", -- idle | loading | loaded | failed
 		detail = "",
 	}
@@ -615,28 +615,6 @@ do
 
 	local function canFiles()
 		return type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
-	end
-
-	function PC.readPref()
-		if not canFiles() then return nil end
-		local ok, v = pcall(function()
-			if isfile(PC.PREF) then return readfile(PC.PREF) end
-		end)
-		if ok and type(v) == "string" then
-			v = string.gsub(v, "%s", "")
-			if v == "yes" or v == "no" then return v end
-		end
-		return nil
-	end
-
-	function PC.writePref(v)
-		if not canFiles() then return end
-		pcall(function()
-			if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(PC.DIR) then
-				makefolder(PC.DIR)
-			end
-			writefile(PC.PREF, v)
-		end)
 	end
 
 	function PC.clearPref()
@@ -683,10 +661,10 @@ do
 
 	-- iOS-style alert. Blocks until the user picks; returns "yes" or "no".
 	local function ask()
-		local choice, remember = nil, false
+		local choice = nil
 		local vp = viewport()
 		local W = math.min(300, vp.X - 40)
-		local H = 196
+		local H = 150
 
 		local shade = create("TextButton", {
 			Name = "PCClientPrompt", Text = "", AutoButtonColor = false, Size = UDim2.fromScale(1, 1),
@@ -709,33 +687,6 @@ do
 			TextSize = 13, TextColor3 = C(200, 200, 208), TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
 			Position = UDim2.fromOffset(18, 44), Size = UDim2.new(1, -36, 0, 54), Parent = box,
 		})
-
-		local remBtn = create("TextButton", {
-			Text = "", AutoButtonColor = false, BackgroundTransparency = 1,
-			Position = UDim2.fromOffset(18, 104), Size = UDim2.new(1, -36, 0, 28), Parent = box,
-		})
-		local remBox = create("Frame", {
-			Position = UDim2.fromOffset(0, 6), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = WHITE,
-			BackgroundTransparency = 0.85, BorderSizePixel = 0, Parent = remBtn,
-		}, { corner(5) })
-		hairline(remBox, 0.7)
-		local remTick = label({
-			Text = "✓", Font = FONT_BOLD, TextSize = 12, TextColor3 = currentTheme.OnAccent,
-			Size = UDim2.fromScale(1, 1), Visible = false, Parent = remBox,
-		})
-		label({
-			Text = "Remember my choice", TextSize = 12, TextColor3 = SUBTEXT,
-			Position = UDim2.fromOffset(24, 0), Size = UDim2.new(1, -24, 1, 0),
-			TextXAlignment = Enum.TextXAlignment.Left, Parent = remBtn,
-		})
-		remBtn.MouseButton1Click:Connect(function()
-			remember = not remember
-			remTick.Visible = remember
-			paint(remBox, {
-				BackgroundColor3 = remember and currentTheme.Accent or WHITE,
-				BackgroundTransparency = remember and 0.1 or 0.85,
-			}, false, 0.15)
-		end)
 
 		create("Frame", {
 			Position = UDim2.new(0, 0, 1, -49), Size = UDim2.new(1, 0, 0, 1),
@@ -772,14 +723,12 @@ do
 		tween(boxScale, { Scale = 1 }, 0.4, BACK, OUT)
 
 		-- safety net: never leave the whole script blocked behind an alert nobody can see
-		local timedOut = false
 		local deadline = os.clock() + 60
 		while choice == nil do
-			if os.clock() > deadline then timedOut = true; choice = "no" end
+			if os.clock() > deadline then choice = "no" end
 			task.wait()
 		end
 
-		if remember and not timedOut and not unloaded then PC.writePref(choice) end
 		tween(boxScale, { Scale = 0.96 }, 0.2, QUAD, IN)
 		tween(box, { GroupTransparency = 1 }, 0.2, QUAD, IN)
 		tween(shade, { BackgroundTransparency = 1 }, 0.2, QUAD, IN)
@@ -788,7 +737,8 @@ do
 		return choice
 	end
 
-	local pick = PC.readPref() or ask()
+	PC.clearPref() -- choices are no longer remembered: wipe any file saved by an older build, always ask
+	local pick = ask()
 	if unloaded then return end
 	Feature.pcPick = pick -- PC.run() fires after the menu is built (see "start" at the end)
 end
@@ -4329,10 +4279,6 @@ do
 	render(Feature.PC.status)
 end
 addButton(settings, "Run PC client", function() Feature.PC.run() end)
-addButton(settings, "Forget saved PC client choice", function()
-	Feature.PC.clearPref()
-	notify("PC client", "You will be asked again on the next run", true)
-end)
 
 addSection(settings, "Hotkeys")
 Feature.keyOptions = { "RightShift", "RightControl", "Insert", "Delete", "Home", "End", "F6", "F7" }
