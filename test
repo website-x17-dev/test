@@ -1,9 +1,11 @@
 --[[
-	XXX.COM  v1.7  (Roblox, executor environment)
+	XXX.COM  v1.7.1  (Roblox, executor environment)
 
 	Hotkeys (defaults, rebindable in Settings > Hotkeys)
 		RightShift   show / hide the whole UI (window + dock)
 		RightControl show / hide only the dock
+
+	v1.7.1: mobile executor fixes (boot beacon, on-screen error report, icon loading can no longer hang the menu)
 
 	What's new in v1.7
 		Notifications: bell icon instead of the X; with Notifications off no banner is ever shown
@@ -26,10 +28,93 @@
 	Re-running the script unloads the previous instance first.
 ]]
 
+---------------------------------------------------------------- boot beacon + error trap (mobile executors have no visible console)
+local __boot = {}
+do
+	local g = (type(getgenv) == "function" and getgenv()) or _G
+	local function pickParent()
+		if g.XXXCOM_FORCE_PLAYERGUI ~= true and type(gethui) == "function" then
+			local ok, h = pcall(gethui)
+			if ok and typeof(h) == "Instance" then return h end
+		end
+		local lp = game:GetService("Players").LocalPlayer
+		return lp and (lp:FindFirstChildOfClass("PlayerGui") or lp:WaitForChild("PlayerGui", 10))
+	end
+	local gui
+	local function ensureGui()
+		if gui and gui.Parent then return gui end
+		local ok, res = pcall(function()
+			local parent = pickParent()
+			if not parent then return nil end
+			local old = parent:FindFirstChild("XXXCOMBoot")
+			if old then old:Destroy() end
+			local sg = Instance.new("ScreenGui")
+			sg.Name = "XXXCOMBoot"
+			sg.ResetOnSpawn = false
+			sg.IgnoreGuiInset = true
+			sg.DisplayOrder = 999
+			sg.Parent = parent
+			return sg
+		end)
+		gui = ok and res or nil
+		return gui
+	end
+	local function box(text, color)
+		local sg = ensureGui()
+		if not sg then return nil end
+		local ok, b = pcall(function()
+			local old = sg:FindFirstChild("Msg")
+			if old then old:Destroy() end
+			local t = Instance.new("TextButton")
+			t.Name = "Msg"
+			t.AutoButtonColor = false
+			t.Text = text
+			t.TextWrapped = true
+			t.TextXAlignment = Enum.TextXAlignment.Left
+			t.TextYAlignment = Enum.TextYAlignment.Top
+			t.Font = Enum.Font.GothamMedium
+			t.TextSize = 14
+			t.TextColor3 = Color3.new(1, 1, 1)
+			t.BackgroundColor3 = color
+			t.BackgroundTransparency = 0.1
+			t.BorderSizePixel = 0
+			t.AnchorPoint = Vector2.new(0.5, 0)
+			t.Position = UDim2.new(0.5, 0, 0, 8)
+			t.Size = UDim2.new(0.92, 0, 0, 0)
+			t.AutomaticSize = Enum.AutomaticSize.Y
+			t.Parent = sg
+			return t
+		end)
+		return ok and b or nil
+	end
+	function __boot.show(text) box(text, Color3.fromRGB(24, 24, 28)) end
+	function __boot.clear()
+		if gui then pcall(function() gui:Destroy() end) end
+		gui = nil
+	end
+	function __boot.fail(err)
+		err = tostring(err)
+		g.XXXCOM_LAST_ERROR = err
+		pcall(warn, "[XXX.COM] startup error:\n" .. err)
+		local shown = string.sub(err, 1, 700)
+		local t = box("XXX.COM startup error (tap to copy and close):\n" .. shown, Color3.fromRGB(120, 24, 24))
+		if t then
+			t.MouseButton1Click:Connect(function()
+				local clip = (type(setclipboard) == "function" and setclipboard) or (type(toclipboard) == "function" and toclipboard)
+				if clip then pcall(clip, err) end
+				__boot.clear()
+			end)
+		end
+	end
+	__boot.show("XXX.COM " .. "v1.7.1" .. " loading...")
+end
+
+local __ok, __err = xpcall(function(...)
+
 local env = (type(getgenv) == "function" and getgenv()) or _G
 if type(env.XXXCOM_UNLOAD) == "function" then pcall(env.XXXCOM_UNLOAD) end
 
-local VERSION = "v1.7"
+local VERSION = "v1.7.1"
 local SESSION_START = os.time()
 
 ---------------------------------------------------------------- cleanup infrastructure
@@ -287,7 +372,7 @@ local setVisible, setDockShown, minimize, restore, selectTab, renderDock
 
 ---------------------------------------------------------------- clean previous instances
 local function guiRoot()
-	if type(gethui) == "function" then
+	if env.XXXCOM_FORCE_PLAYERGUI ~= true and type(gethui) == "function" then
 		local ok, h = pcall(gethui)
 		if ok and typeof(h) == "Instance" then return h end
 	end
@@ -343,6 +428,7 @@ local function viewport()
 	if s.X < 10 or s.Y < 10 then
 		local cam = workspace.CurrentCamera
 		s = cam and cam.ViewportSize or Vector2.new(1280, 720)
+		if s.X < 10 or s.Y < 10 then s = Vector2.new(1280, 720) end
 	end
 	return s
 end
@@ -732,37 +818,54 @@ local GLYPHS = {
 local Icons
 local iconChoice = {}
 do
-	local okLoad, lib = pcall(function()
-		return loadstring(game:HttpGet("https://molto.pages.dev/source.lua"))()
-	end)
-	if okLoad and type(lib) == "table" then
-		local okProv, provErr = pcall(lib.SetProvider, ICON_PROVIDER)
-		if okProv then
-			Icons = lib
-			local all, seen = {}, {}
-			for _, candidates in pairs(ICON_SLOTS) do
-				for _, n in ipairs(candidates) do
-					if not seen[n] then seen[n] = true; table.insert(all, n) end
-				end
-			end
-			pcall(lib.PreloadAsync, all)
-			for slot, candidates in pairs(ICON_SLOTS) do
-				for _, n in ipairs(candidates) do
-					local okA, asset = pcall(lib.GetAsset, n)
-					if okA and asset and asset.FontFace then
-						iconChoice[slot] = n
-						break
+	-- the icon library is fetched in its own thread: a slow or hanging download on a phone must never block the menu
+	local finished = false
+	local stagedIcons, stagedChoice = nil, {}
+	task.spawn(function()
+		local okRun, runErr = pcall(function()
+			local okLoad, lib = pcall(function()
+				return loadstring(game:HttpGet("https://molto.pages.dev/source.lua"))()
+			end)
+			if okLoad and type(lib) == "table" then
+				local okProv, provErr = pcall(lib.SetProvider, ICON_PROVIDER)
+				if okProv then
+					stagedIcons = lib
+					local all, seen = {}, {}
+					for _, candidates in pairs(ICON_SLOTS) do
+						for _, n in ipairs(candidates) do
+							if not seen[n] then seen[n] = true; table.insert(all, n) end
+						end
 					end
+					pcall(lib.PreloadAsync, all)
+					for slot, candidates in pairs(ICON_SLOTS) do
+						for _, n in ipairs(candidates) do
+							local okA, asset = pcall(lib.GetAsset, n)
+							if okA and asset and asset.FontFace then
+								stagedChoice[slot] = n
+								break
+							end
+						end
+						if not stagedChoice[slot] then
+							warn("[XXX.COM] no usable icon for slot '" .. slot .. "' (tried: " .. table.concat(candidates, ", ") .. "), using text glyph")
+						end
+					end
+				else
+					warn("[XXX.COM] SetProvider failed: " .. tostring(provErr))
 				end
-				if not iconChoice[slot] then
-					warn("[XXX.COM] no usable icon for slot '" .. slot .. "' (tried: " .. table.concat(candidates, ", ") .. "), using text glyph")
-				end
+			else
+				warn("[XXX.COM] Molto icons unavailable, using text glyphs")
 			end
-		else
-			warn("[XXX.COM] SetProvider failed: " .. tostring(provErr))
-		end
+		end)
+		if not okRun then warn("[XXX.COM] icon loader error: " .. tostring(runErr)) end
+		finished = true
+	end)
+	local deadline = os.clock() + 8
+	while not finished and os.clock() < deadline do task.wait(0.05) end
+	if finished then
+		Icons = stagedIcons
+		for k, v in pairs(stagedChoice) do iconChoice[k] = v end
 	else
-		warn("[XXX.COM] Molto icons unavailable, using text glyphs")
+		warn("[XXX.COM] icon library timed out, using text glyphs")
 	end
 end
 
@@ -4570,3 +4673,7 @@ tween(main, { GroupTransparency = 0 }, 0.3, QUAD)
 tween(scale, { Scale = Feature.eff() }, 0.5)
 refreshBlur(0.4)
 setDockShown(controls.dockShown.get())
+
+__boot.clear()
+end, function(e) return debug.traceback(tostring(e), 2) end, ...)
+if not __ok then __boot.fail(__err) end
